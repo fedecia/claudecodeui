@@ -15,6 +15,59 @@ import {
 } from '@/shared/utils.js';
 
 const PROVIDER = 'codex';
+const CHILD_ROLLOUT_INDEX_TTL_MS = 30_000;
+
+type FindSessionFiles = typeof findFilesRecursivelyCreatedAfter;
+
+type CodexSessionsProviderOptions = {
+  findSessionFiles?: FindSessionFiles;
+  now?: () => number;
+};
+
+type ChildRolloutIndexEntry = {
+  sessionsRoot: string;
+  expiresAt: number;
+  files: Promise<string[]>;
+};
+
+/** Keeps the provider's one Codex sessions tree from being recursively scanned on every history poll. */
+class ChildRolloutFileIndex {
+  private entry: ChildRolloutIndexEntry | undefined;
+
+  constructor(
+    private readonly findSessionFiles: FindSessionFiles,
+    private readonly now: () => number,
+  ) {}
+
+  async listFiles(sessionsRoot: string, requiredThreadIds: ReadonlySet<string>): Promise<string[]> {
+    const cached = this.entry?.sessionsRoot === sessionsRoot ? this.entry : undefined;
+    if (cached && cached.expiresAt > this.now()) {
+      const files = await cached.files;
+      const containsEveryThread = [...requiredThreadIds].every((threadId) =>
+        files.some((filePath) => path.basename(filePath).endsWith(`${threadId}.jsonl`))
+      );
+      if (containsEveryThread) {
+        return files;
+      }
+    }
+
+    const entry: ChildRolloutIndexEntry = {
+      sessionsRoot,
+      expiresAt: this.now() + CHILD_ROLLOUT_INDEX_TTL_MS,
+      files: this.findSessionFiles(sessionsRoot, '.jsonl', null),
+    };
+    this.entry = entry;
+
+    try {
+      return await entry.files;
+    } catch (error) {
+      if (this.entry === entry) {
+        this.entry = undefined;
+      }
+      throw error;
+    }
+  }
+}
 
 type CodexHistoryResult =
   | AnyRecord[]
@@ -317,6 +370,7 @@ async function parseCodexSubagentTools(filePath: string): Promise<AnyRecord[]> {
 
 async function getCodexSessionMessages(
   sessionId: string,
+  childRolloutFileIndex: ChildRolloutFileIndex,
   limit: number | null = null,
   offset = 0,
 ): Promise<CodexHistoryResult> {
@@ -687,7 +741,7 @@ async function getCodexSessionMessages(
     if (childThreadIds.size > 0) {
       const sessionsRoot = codexSessionsRoot(sessionFilePath);
       const sessionFiles = sessionsRoot
-        ? await findFilesRecursivelyCreatedAfter(sessionsRoot, '.jsonl', null)
+        ? await childRolloutFileIndex.listFiles(sessionsRoot, childThreadIds)
         : [];
       for (const subagent of subagentsByCallId.values()) {
         const threadId = subagent.agentThreadId;
@@ -743,6 +797,15 @@ async function getCodexSessionMessages(
 }
 
 export class CodexSessionsProvider implements IProviderSessions {
+  private readonly childRolloutFileIndex: ChildRolloutFileIndex;
+
+  constructor(options: CodexSessionsProviderOptions = {}) {
+    this.childRolloutFileIndex = new ChildRolloutFileIndex(
+      options.findSessionFiles ?? findFilesRecursivelyCreatedAfter,
+      options.now ?? Date.now,
+    );
+  }
+
   /**
    * Normalizes a persisted Codex JSONL entry.
    *
@@ -1014,7 +1077,7 @@ export class CodexSessionsProvider implements IProviderSessions {
     try {
       // Load full history first so `total` reflects frontend-normalized messages,
       // not raw JSONL records.
-      result = await getCodexSessionMessages(sessionId, null, 0);
+      result = await getCodexSessionMessages(sessionId, this.childRolloutFileIndex, null, 0);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.warn(`[CodexProvider] Failed to load session ${sessionId}:`, message);
