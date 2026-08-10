@@ -7,6 +7,7 @@ import test from 'node:test';
 import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
 import { CodexSessionSynchronizer } from '@/modules/providers/list/codex/codex-session-synchronizer.provider.js';
 import { CodexSessionsProvider } from '@/modules/providers/list/codex/codex-sessions.provider.js';
+import { findFilesRecursivelyCreatedAfter } from '@/shared/utils.js';
 
 const patchHomeDir = (nextHomeDir: string) => {
   const original = os.homedir;
@@ -232,7 +233,21 @@ test('Codex history attaches hidden child rollout tools to the parent Task', { c
     await withIsolatedDatabase(async () => {
       await new CodexSessionSynchronizer().synchronize();
 
-      const history = await new CodexSessionsProvider().fetchHistory(parentId);
+      let sessionTreeScans = 0;
+      let now = 0;
+      const provider = new CodexSessionsProvider({
+        findSessionFiles: async (...args) => {
+          sessionTreeScans += 1;
+          return findFilesRecursivelyCreatedAfter(...args);
+        },
+        now: () => now,
+      });
+      const history = await provider.fetchHistory(parentId);
+      await provider.fetchHistory(parentId);
+      assert.equal(sessionTreeScans, 1, 'repeated history reads must reuse the child rollout index');
+      now = 30_001;
+      await provider.fetchHistory(parentId);
+      assert.equal(sessionTreeScans, 2, 'an expired child rollout index must be refreshed');
       const task = history.messages.find(
         (message) => message.kind === 'tool_use' && message.toolName === 'Task',
       );
