@@ -1,11 +1,18 @@
 import fsSync from 'node:fs';
+import path from 'node:path';
 import readline from 'node:readline';
 
 import { sessionsDb } from '@/modules/database/index.js';
 import { parseFilesInputTag, toImageAttachments } from '@/shared/image-attachments.js';
 import type { IProviderSessions } from '@/shared/interfaces.js';
 import type { AnyRecord, FetchHistoryOptions, FetchHistoryResult, NormalizedMessage } from '@/shared/types.js';
-import { createNormalizedMessage, generateMessageId, readObjectRecord, sliceTailPage } from '@/shared/utils.js';
+import {
+  createNormalizedMessage,
+  findFilesRecursivelyCreatedAfter,
+  generateMessageId,
+  readObjectRecord,
+  sliceTailPage,
+} from '@/shared/utils.js';
 
 const PROVIDER = 'codex';
 
@@ -196,7 +203,9 @@ function humanizeCodexToolName(toolName: string): string {
 type CodexSubagentRecord = {
   toolCallId: string;
   message: AnyRecord;
+  resultMessage?: AnyRecord;
   agentPath?: string;
+  agentThreadId?: string;
   isComplete: boolean;
 };
 
@@ -229,6 +238,79 @@ const CODEX_COLLABORATION_CONTROL_TOOLS = new Set([
 
 function readNonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+function codexSessionsRoot(sessionFilePath: string): string | null {
+  let directory = path.dirname(sessionFilePath);
+  while (path.dirname(directory) !== directory) {
+    if (path.basename(directory) === 'sessions') {
+      return directory;
+    }
+    directory = path.dirname(directory);
+  }
+  return null;
+}
+
+async function parseCodexSubagentTools(filePath: string): Promise<AnyRecord[]> {
+  const tools: AnyRecord[] = [];
+  const toolsById = new Map<string, AnyRecord>();
+  const fileStream = fsSync.createReadStream(filePath);
+  const rl = readline.createInterface({ input: fileStream, crlfDelay: Infinity });
+
+  for await (const line of rl) {
+    if (!line.trim()) continue;
+    try {
+      const entry = JSON.parse(line) as AnyRecord;
+      if (entry.type !== 'response_item') continue;
+      const payload = entry.payload as AnyRecord | undefined;
+      if (!payload) continue;
+
+      if (payload.type === 'function_call' || payload.type === 'custom_tool_call') {
+        const toolId = readNonEmptyString(payload.call_id);
+        if (!toolId) continue;
+        let toolName = readNonEmptyString(payload.name) || 'local_tool';
+        let toolInput = payload.type === 'function_call' ? payload.arguments : payload.input;
+        if (toolName === 'exec') {
+          const translated = translateCodexExecInput(toolInput);
+          if (translated) {
+            toolName = translated.toolName;
+            toolInput = translated.toolInput;
+          }
+        } else if (toolName === 'shell_command') {
+          toolName = 'Bash';
+          try {
+            const args = JSON.parse(String(toolInput || '{}')) as AnyRecord;
+            toolInput = JSON.stringify({ command: args.command });
+          } catch {
+            // Keep the original payload if Codex wrote incomplete JSON.
+          }
+        }
+        const tool = {
+          toolId,
+          toolName,
+          toolInput,
+          timestamp: entry.timestamp,
+        };
+        tools.push(tool);
+        toolsById.set(toolId, tool);
+        continue;
+      }
+
+      if (payload.type === 'function_call_output' || payload.type === 'custom_tool_call_output') {
+        const toolId = readNonEmptyString(payload.call_id);
+        const tool = toolId ? toolsById.get(toolId) : undefined;
+        if (tool) {
+          tool.toolResult = {
+            content: extractCodexToolOutput(payload.output),
+            isError: false,
+          };
+        }
+      }
+    } catch {
+      // Skip a concurrently-written partial line without hiding earlier tools.
+    }
+  }
+  return tools;
 }
 
 async function getCodexSessionMessages(
@@ -289,6 +371,9 @@ async function getCodexSessionMessages(
           if (subagent && agentPath) {
             subagent.agentPath = agentPath;
             subagentsByPath.set(agentPath, subagent);
+          }
+          if (subagent) {
+            subagent.agentThreadId = readNonEmptyString(entry.payload.agent_thread_id);
           }
         }
 
@@ -372,12 +457,14 @@ async function getCodexSessionMessages(
             }
 
             if (!subagent.isComplete) {
-              messages.push({
+              const resultMessage: AnyRecord = {
                 type: 'tool_result',
                 timestamp: entry.timestamp,
                 toolCallId: subagent.toolCallId,
                 output: agentMessage.result,
-              });
+              };
+              messages.push(resultMessage);
+              subagent.resultMessage = resultMessage;
               subagent.isComplete = true;
             }
           }
@@ -590,6 +677,41 @@ async function getCodexSessionMessages(
       }
     }
 
+    const childThreadIds = new Set(
+      [...subagentsByCallId.values()]
+        .map((subagent) => subagent.agentThreadId)
+        .filter((threadId): threadId is string => Boolean(threadId)),
+    );
+    if (childThreadIds.size > 0) {
+      const sessionsRoot = codexSessionsRoot(sessionFilePath);
+      const sessionFiles = sessionsRoot
+        ? await findFilesRecursivelyCreatedAfter(sessionsRoot, '.jsonl', null)
+        : [];
+      for (const subagent of subagentsByCallId.values()) {
+        const threadId = subagent.agentThreadId;
+        const childFile = threadId
+          ? sessionFiles.find((filePath) => path.basename(filePath).endsWith(`${threadId}.jsonl`))
+          : undefined;
+        if (childFile) {
+          const childTools = await parseCodexSubagentTools(childFile);
+          if (childTools.length > 0) {
+            subagent.message.subagentTools = childTools;
+          }
+        }
+        const toolUseResult = {
+          agentId: threadId,
+          agentPath: subagent.agentPath,
+          isAsync: true,
+          status: subagent.isComplete ? 'completed' : 'running',
+        };
+        subagent.message.toolUseResult = toolUseResult;
+        if (subagent.resultMessage) {
+          subagent.resultMessage.toolUseResult = toolUseResult;
+          subagent.resultMessage.subagentTools = subagent.message.subagentTools;
+        }
+      }
+    }
+
     messages.sort(
       (a, b) => new Date(a.timestamp || 0).getTime() - new Date(b.timestamp || 0).getTime(),
     );
@@ -707,6 +829,8 @@ export class CodexSessionsProvider implements IProviderSessions {
         toolName: raw.toolName || 'Unknown',
         toolInput: raw.toolInput,
         toolId: raw.toolCallId || baseId,
+        subagentTools: raw.subagentTools,
+        toolUseResult: raw.toolUseResult,
       })];
     }
 
@@ -720,6 +844,8 @@ export class CodexSessionsProvider implements IProviderSessions {
         toolId: raw.toolCallId || '',
         content: raw.output || '',
         isError: Boolean(raw.isError),
+        subagentTools: raw.subagentTools,
+        toolUseResult: raw.toolUseResult,
       })];
     }
 
