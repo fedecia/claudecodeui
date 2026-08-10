@@ -1,4 +1,5 @@
 type ClaudePermissionMode =
+  | 'default'
   | 'auto'
   | 'acceptEdits'
   | 'bypassPermissions'
@@ -8,18 +9,16 @@ type ClaudePermissionMode =
 /**
  * Used by the Claude runtime provider to distinguish an explicitly requested
  * managed-session mode from an omitted Web-session mode. An explicit
- * `default` restores the SDK's structural approval callback even when the
- * user's global CloudCLI settings skip permissions; omitted modes retain that
- * global Web preference.
+ * `default` is forwarded explicitly so neither the global CloudCLI setting nor
+ * Claude Code's user-level defaultMode can replace managed structural
+ * approvals. Omitted modes retain the global Web preference.
  */
 export function resolveClaudePermissionMode(
   requestedMode: string | undefined,
   skipPermissions: boolean,
 ): ClaudePermissionMode | undefined {
   if (requestedMode !== undefined) {
-    return requestedMode === 'default'
-      ? undefined
-      : requestedMode as ClaudePermissionMode;
+    return requestedMode as ClaudePermissionMode;
   }
   return skipPermissions ? 'bypassPermissions' : undefined;
 }

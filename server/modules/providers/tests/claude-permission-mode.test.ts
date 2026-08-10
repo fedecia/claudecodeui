@@ -5,7 +5,7 @@ import { resolveClaudePermissionMode } from '../list/claude/claude-permission-mo
 
 
 test('explicit managed default overrides globally skipped permissions', () => {
-  assert.equal(resolveClaudePermissionMode('default', true), undefined);
+  assert.equal(resolveClaudePermissionMode('default', true), 'default');
 });
 
 
