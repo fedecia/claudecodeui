@@ -208,6 +208,25 @@ test('Codex history attaches hidden child rollout tools to the parent Task', { c
           output: 'src/parser.ts:1',
         },
       }),
+      JSON.stringify({
+        type: 'response_item',
+        timestamp: '2026-08-10T18:00:01.600Z',
+        payload: {
+          type: 'custom_tool_call',
+          name: 'apply_patch',
+          call_id: 'child-patch-1',
+          input: '*** Begin Patch\n*** Update File: src/parser.ts\n-old\n+new\n*** End Patch',
+        },
+      }),
+      JSON.stringify({
+        type: 'response_item',
+        timestamp: '2026-08-10T18:00:01.700Z',
+        payload: {
+          type: 'custom_tool_call_output',
+          call_id: 'child-patch-1',
+          output: 'Done!',
+        },
+      }),
     ].join('\n') + '\n');
 
     await withIsolatedDatabase(async () => {
@@ -229,13 +248,22 @@ test('Codex history attaches hidden child rollout tools to the parent Task', { c
         isAsync: true,
         status: 'completed',
       });
-      assert.deepEqual(task.subagentTools, [{
-        toolId: 'child-exec-1',
-        toolName: 'Bash',
-        toolInput: JSON.stringify({ command: 'rg parser src' }),
-        timestamp: '2026-08-10T18:00:01.000Z',
-        toolResult: { content: 'src/parser.ts:1', isError: false },
-      }]);
+      assert.deepEqual(task.subagentTools, [
+        {
+          toolId: 'child-exec-1',
+          toolName: 'Bash',
+          toolInput: JSON.stringify({ command: 'rg parser src' }),
+          timestamp: '2026-08-10T18:00:01.000Z',
+          toolResult: { content: 'src/parser.ts:1', isError: false },
+        },
+        {
+          toolId: 'child-patch-1',
+          toolName: 'FileChanges',
+          toolInput: '*** Begin Patch\n*** Update File: src/parser.ts\n-old\n+new\n*** End Patch',
+          timestamp: '2026-08-10T18:00:01.600Z',
+          toolResult: { content: 'Done!', isError: false },
+        },
+      ]);
       assert.deepEqual(taskResult.toolUseResult, task.toolUseResult);
       assert.deepEqual(taskResult.subagentTools, task.subagentTools);
       assert.equal(sessionsDb.getSessionById(childId), null);

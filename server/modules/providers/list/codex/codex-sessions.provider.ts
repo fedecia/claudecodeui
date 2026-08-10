@@ -284,6 +284,8 @@ async function parseCodexSubagentTools(filePath: string): Promise<AnyRecord[]> {
           } catch {
             // Keep the original payload if Codex wrote incomplete JSON.
           }
+        } else if (toolName === 'apply_patch') {
+          toolName = 'FileChanges';
         }
         const tool = {
           toolId,
@@ -630,7 +632,7 @@ async function getCodexSessionMessages(
             messages.push({
               type: 'tool_use',
               timestamp: entry.timestamp,
-              toolName: 'Edit',
+              toolName: 'FileChanges',
               toolInput: JSON.stringify({
                 file_path: filePath,
                 old_string: oldLines.join('\n'),
