@@ -55,7 +55,7 @@
     "release": "./release.sh",
     "prepublishOnly": "npm run build",
     "postinstall": "node scripts/fix-node-pty.js",
-    "prepare": "husky",
+    "prepare": "npm run build",
     "update:platform": "./update-platform.sh"
   },
   "build": {
