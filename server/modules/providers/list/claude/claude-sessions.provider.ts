@@ -102,6 +102,29 @@ async function parseAgentTools(filePath: string): Promise<AnyRecord[]> {
   return tools;
 }
 
+async function findAgentFile(
+  projectDir: string,
+  providerSessionId: string,
+  agentId: string,
+): Promise<string | null> {
+  const fileName = `agent-${agentId}.jsonl`;
+  const candidates = [
+    // Claude Code's current layout keeps child transcripts scoped beneath the
+    // parent session. Older releases wrote them next to the parent JSONL.
+    path.join(projectDir, providerSessionId, 'subagents', fileName),
+    path.join(projectDir, fileName),
+  ];
+  for (const candidate of candidates) {
+    try {
+      await fsp.access(candidate, fs.constants.R_OK);
+      return candidate;
+    } catch {
+      // Try the next supported Claude Code layout.
+    }
+  }
+  return null;
+}
+
 async function getSessionMessages(
   sessionId: string,
   providerSessionId: string,
@@ -118,9 +141,6 @@ async function getSessionMessages(
     }
 
     const projectDir = path.dirname(jsonLPath);
-    const files = await fsp.readdir(projectDir);
-    const agentFiles = files.filter((file) => file.endsWith('.jsonl') && file.startsWith('agent-'));
-
     const messages: AnyRecord[] = [];
     const agentToolsCache = new Map<string, AnyRecord[]>();
 
@@ -154,12 +174,10 @@ async function getSessionMessages(
     }
 
     for (const agentId of agentIds) {
-      const agentFileName = `agent-${agentId}.jsonl`;
-      if (!agentFiles.includes(agentFileName)) {
+      const agentFilePath = await findAgentFile(projectDir, providerSessionId, agentId);
+      if (!agentFilePath) {
         continue;
       }
-
-      const agentFilePath = path.join(projectDir, agentFileName);
       const tools = await parseAgentTools(agentFilePath);
       agentToolsCache.set(agentId, tools);
     }

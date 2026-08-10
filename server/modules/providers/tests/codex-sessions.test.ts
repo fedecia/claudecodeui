@@ -130,6 +130,122 @@ test('Codex synchronizer skips sub-agent rollout files', { concurrency: false },
   }
 });
 
+test('Codex history attaches hidden child rollout tools to the parent Task', { concurrency: false }, async () => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'codex-subagent-tools-'));
+  const workspacePath = path.join(tempRoot, 'workspace');
+  await mkdir(workspacePath, { recursive: true });
+  const restoreHomeDir = patchHomeDir(tempRoot);
+
+  try {
+    const parentId = 'codex-parent-tools-1';
+    const childId = 'codex-child-tools-1';
+    const taskCallId = 'spawn-call-1';
+    const parentPath = await writeCodexTranscript(tempRoot, parentId, workspacePath);
+    const sessionsDir = path.dirname(parentPath);
+    await writeFile(parentPath, [
+      JSON.stringify({ type: 'session_meta', payload: { id: parentId, cwd: workspacePath } }),
+      JSON.stringify({
+        type: 'response_item',
+        timestamp: '2026-08-10T18:00:00.000Z',
+        payload: {
+          type: 'function_call',
+          name: 'spawn_agent',
+          call_id: taskCallId,
+          arguments: JSON.stringify({ task_name: 'research', message: 'Inspect the parser' }),
+        },
+      }),
+      JSON.stringify({
+        type: 'event_msg',
+        timestamp: '2026-08-10T18:00:00.500Z',
+        payload: {
+          type: 'sub_agent_activity',
+          event_id: taskCallId,
+          agent_thread_id: childId,
+          agent_path: '/root/research',
+          kind: 'started',
+        },
+      }),
+      JSON.stringify({
+        type: 'response_item',
+        timestamp: '2026-08-10T18:00:02.000Z',
+        payload: {
+          type: 'agent_message',
+          author: '/root/research',
+          content: [{
+            type: 'output_text',
+            text: 'Message Type: FINAL_ANSWER\nSender: /root/research\nPayload:\nParser inspected',
+          }],
+        },
+      }),
+    ].join('\n') + '\n');
+    await writeFile(path.join(sessionsDir, `rollout-${childId}.jsonl`), [
+      JSON.stringify({
+        type: 'session_meta',
+        payload: {
+          id: childId,
+          cwd: workspacePath,
+          parent_thread_id: parentId,
+          thread_source: 'subagent',
+          source: { subagent: { thread_spawn: { parent_thread_id: parentId, depth: 1, agent_path: '/root/research' } } },
+        },
+      }),
+      JSON.stringify({
+        type: 'response_item',
+        timestamp: '2026-08-10T18:00:01.000Z',
+        payload: {
+          type: 'custom_tool_call',
+          name: 'exec',
+          call_id: 'child-exec-1',
+          input: 'await tools.exec_command({"cmd":"rg parser src"});',
+        },
+      }),
+      JSON.stringify({
+        type: 'response_item',
+        timestamp: '2026-08-10T18:00:01.500Z',
+        payload: {
+          type: 'custom_tool_call_output',
+          call_id: 'child-exec-1',
+          output: 'src/parser.ts:1',
+        },
+      }),
+    ].join('\n') + '\n');
+
+    await withIsolatedDatabase(async () => {
+      await new CodexSessionSynchronizer().synchronize();
+
+      const history = await new CodexSessionsProvider().fetchHistory(parentId);
+      const task = history.messages.find(
+        (message) => message.kind === 'tool_use' && message.toolName === 'Task',
+      );
+      const taskResult = history.messages.find(
+        (message) => message.kind === 'tool_result' && message.toolId === taskCallId,
+      );
+
+      assert.ok(task);
+      assert.ok(taskResult);
+      assert.deepEqual(task.toolUseResult, {
+        agentId: childId,
+        agentPath: '/root/research',
+        isAsync: true,
+        status: 'completed',
+      });
+      assert.deepEqual(task.subagentTools, [{
+        toolId: 'child-exec-1',
+        toolName: 'Bash',
+        toolInput: JSON.stringify({ command: 'rg parser src' }),
+        timestamp: '2026-08-10T18:00:01.000Z',
+        toolResult: { content: 'src/parser.ts:1', isError: false },
+      }]);
+      assert.deepEqual(taskResult.toolUseResult, task.toolUseResult);
+      assert.deepEqual(taskResult.subagentTools, task.subagentTools);
+      assert.equal(sessionsDb.getSessionById(childId), null);
+    });
+  } finally {
+    restoreHomeDir();
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
 test('Codex synchronizer leaves indexed sessions untitled when no name is available', { concurrency: false }, async () => {
   const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'codex-session-sync-indexed-'));
   const workspacePath = path.join(tempRoot, 'workspace');
