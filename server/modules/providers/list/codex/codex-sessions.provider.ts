@@ -453,7 +453,7 @@ async function getCodexSessionMessages(
           const textContent = extractCodexTextContent(entry.payload.content);
           if (textContent.trim()) {
             messages.push({
-              type: 'assistant',
+              type: entry.payload.phase === 'commentary' ? 'thinking' : 'assistant',
               timestamp: entry.timestamp,
               message: {
                 role: 'assistant',
