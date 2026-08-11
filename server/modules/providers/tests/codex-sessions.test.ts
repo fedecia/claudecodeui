@@ -353,6 +353,15 @@ test('Codex history preserves commentary as thinking and final messages as text'
           content: [{ type: 'output_text', text: 'Parser fixed.' }],
         },
       }),
+      JSON.stringify({
+        type: 'event_msg',
+        timestamp: '2026-08-11T12:21:49.400Z',
+        payload: {
+          type: 'task_complete',
+          turn_id: 'turn-1',
+          last_agent_message: 'Parser fixed.',
+        },
+      }),
     ].join('\n') + '\n', 'utf8');
 
     await withIsolatedDatabase(async () => {
@@ -369,6 +378,7 @@ test('Codex history preserves commentary as thinking and final messages as text'
         { kind: 'thinking', content: 'Checking the parser now.' },
         { kind: 'text', content: 'Parser fixed.' },
       ]);
+      assert.equal(history.messages.filter((message) => message.kind === 'complete').length, 1);
     });
   } finally {
     restoreHomeDir();

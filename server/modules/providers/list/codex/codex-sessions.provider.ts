@@ -445,6 +445,13 @@ async function getCodexSessionMessages(
           });
         }
 
+        if (entry.type === 'event_msg' && entry.payload?.type === 'task_complete') {
+          messages.push({
+            type: 'turn_complete',
+            timestamp: entry.timestamp,
+          });
+        }
+
         if (
           entry.type === 'response_item' &&
           entry.payload?.type === 'message' &&
@@ -881,6 +888,20 @@ export class CodexSessionsProvider implements IProviderSessions {
         kind: 'text',
         role: 'assistant',
         content,
+      })];
+    }
+
+    if (raw.type === 'turn_complete') {
+      return [createNormalizedMessage({
+        id: baseId,
+        sessionId,
+        actualSessionId: sessionId,
+        timestamp: ts,
+        provider: PROVIDER,
+        kind: 'complete',
+        exitCode: 0,
+        success: true,
+        aborted: false,
       })];
     }
 
