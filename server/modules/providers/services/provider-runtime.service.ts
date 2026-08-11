@@ -46,21 +46,25 @@ export function createProviderRuntimeService(
 
   const createRuntimeContext = (
     provider: IProvider,
-  ): ProviderRuntimeContext => ({
-    resolveProviderSessionId: dependencies.resolveProviderSessionId,
-    resolveResumeModel: (sessionId, requestedModel) =>
-      dependencies.resolveResumeModel(provider.id, sessionId, requestedModel),
-    getProviderModels: async () => dependencies.getProviderModels(provider.id),
-    normalizeMessage: (raw, sessionId) => provider.sessions.normalizeMessage(raw, sessionId),
-    async isProviderInstalled() {
-      try {
-        return (await provider.auth.getStatus()).installed;
-      } catch {
-        // Preserve the runtime's original error when installation probing fails.
-        return true;
-      }
-    },
-  });
+  ): ProviderRuntimeContext => {
+    const normalizeMessage = provider.sessions.createLiveNormalizer?.()
+      ?? ((raw, sessionId) => provider.sessions.normalizeMessage(raw, sessionId));
+    return {
+      resolveProviderSessionId: dependencies.resolveProviderSessionId,
+      resolveResumeModel: (sessionId, requestedModel) =>
+        dependencies.resolveResumeModel(provider.id, sessionId, requestedModel),
+      getProviderModels: async () => dependencies.getProviderModels(provider.id),
+      normalizeMessage,
+      async isProviderInstalled() {
+        try {
+          return (await provider.auth.getStatus()).installed;
+        } catch {
+          // Preserve the runtime's original error when installation probing fails.
+          return true;
+        }
+      },
+    };
+  };
 
   const run = (
     providerName: LLMProvider,

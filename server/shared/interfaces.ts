@@ -153,6 +153,13 @@ export interface IProviderMcp {
  */
 export interface IProviderSessions {
   normalizeMessage(raw: unknown, sessionId: string | null): NormalizedMessage[];
+  /**
+   * Creates a run-scoped normalizer when live provider events require stateful
+   * reconciliation. The runtime service calls this once per run so buffered
+   * events cannot leak into REST history normalization or another live run.
+   * Providers with stateless normalization should omit this method.
+   */
+  createLiveNormalizer?(): IProviderSessions['normalizeMessage'];
   fetchHistory(sessionId: string, options?: FetchHistoryOptions): Promise<FetchHistoryResult>;
 }
 

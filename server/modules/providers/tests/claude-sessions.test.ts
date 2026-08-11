@@ -102,6 +102,78 @@ test('claude: assistant narration before a tool is thinking, while the terminal 
   );
 });
 
+test('claude: live SDK narration is held until the following tool identifies it as thinking', () => {
+  const provider = new ClaudeSessionsProvider();
+
+  const narration = provider.normalizeMessage(
+    {
+      uuid: 'live-assistant-narration',
+      timestamp: '2026-08-11T14:23:33.269Z',
+      type: 'assistant',
+      message: {
+        role: 'assistant',
+        stop_reason: null,
+        content: [{ type: 'text', text: 'I will inspect AGENTS.md.' }],
+      },
+    },
+    SESSION_ID,
+  );
+  const tool = provider.normalizeMessage(
+    {
+      uuid: 'live-assistant-tool',
+      timestamp: '2026-08-11T14:23:33.305Z',
+      type: 'assistant',
+      message: {
+        role: 'assistant',
+        stop_reason: null,
+        content: [{ type: 'tool_use', id: 'toolu-live-1', name: 'Read', input: { file_path: 'AGENTS.md' } }],
+      },
+    },
+    SESSION_ID,
+  );
+
+  assert.deepEqual(narration, []);
+  assert.deepEqual(
+    tool.map(({ kind, content, toolName }) => ({ kind, content, toolName })),
+    [
+      { kind: 'thinking', content: 'I will inspect AGENTS.md.', toolName: undefined },
+      { kind: 'tool_use', content: undefined, toolName: 'Read' },
+    ],
+  );
+});
+
+test('claude: live SDK terminal text flushes as text when the result event arrives', () => {
+  const provider = new ClaudeSessionsProvider();
+
+  const terminal = provider.normalizeMessage(
+    {
+      uuid: 'live-assistant-terminal',
+      timestamp: '2026-08-11T14:23:39.039Z',
+      type: 'assistant',
+      message: {
+        role: 'assistant',
+        stop_reason: null,
+        content: [{ type: 'text', text: 'The first line is # Nacho.' }],
+      },
+    },
+    SESSION_ID,
+  );
+  const result = provider.normalizeMessage(
+    {
+      type: 'result',
+      subtype: 'success',
+      timestamp: '2026-08-11T14:23:39.100Z',
+    },
+    SESSION_ID,
+  );
+
+  assert.deepEqual(terminal, []);
+  assert.deepEqual(
+    result.map(({ kind, content, role }) => ({ kind, content, role })),
+    [{ kind: 'text', content: 'The first line is # Nacho.', role: 'assistant' }],
+  );
+});
+
 test('claude: current subagent directory tools are attached to the parent Agent call', { concurrency: false }, async () => {
   const previousDatabasePath = process.env.DATABASE_PATH;
   const tempDirectory = await mkdtemp(path.join(os.tmpdir(), 'claude-subagent-history-'));

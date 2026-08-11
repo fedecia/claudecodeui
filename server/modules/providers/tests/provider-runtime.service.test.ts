@@ -111,6 +111,37 @@ test('dispatches runs and aborts through the runtime owned by providerRegistry',
   ]);
 });
 
+test('creates an isolated live message normalizer for every provider run', async () => {
+  const normalizedCounts: number[] = [];
+  let factoryCalls = 0;
+  const runtime = createRuntime({
+    async run(_command, _options, _writer, context) {
+      normalizedCounts.push(Number(context.normalizeMessage('event', 'session-1')[0]?.content));
+    },
+  });
+  const provider = createProvider('claude', runtime);
+  provider.sessions.createLiveNormalizer = () => {
+    factoryCalls += 1;
+    let eventCount = 0;
+    return (_raw, sessionId) => [{
+      id: `event-${eventCount + 1}`,
+      timestamp: '2026-08-11T14:23:33.269Z',
+      kind: 'text',
+      content: String(++eventCount),
+      sessionId: sessionId ?? '',
+      provider: 'claude',
+    }];
+  };
+  const service = createService([provider]);
+  const writer = { send() {} };
+
+  await service.getRunner('claude')('first', {}, writer);
+  await service.getRunner('claude')('second', {}, writer);
+
+  assert.equal(factoryCalls, 2);
+  assert.deepEqual(normalizedCounts, [1, 1]);
+});
+
 test('routes permission decisions through provider-owned runtime capabilities', () => {
   const decisions: unknown[][] = [];
   const claudeRuntime = createRuntime({

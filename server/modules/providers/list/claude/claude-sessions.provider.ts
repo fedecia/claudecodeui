@@ -317,6 +317,32 @@ function stripAnsiFormatting(text: string): string {
 }
 
 export class ClaudeSessionsProvider implements IProviderSessions {
+  private readonly pendingLiveAssistantText = new Map<string, NormalizedMessage[]>();
+
+  /** Used by the provider runtime service to isolate live lookahead per run. */
+  createLiveNormalizer(): IProviderSessions['normalizeMessage'] {
+    const liveProvider = new ClaudeSessionsProvider();
+    return liveProvider.normalizeMessage.bind(liveProvider);
+  }
+
+  private takePendingLiveAssistantText(
+    sessionId: string | null,
+    kind: 'text' | 'thinking',
+  ): NormalizedMessage[] {
+    if (!sessionId) {
+      return [];
+    }
+    const pending = this.pendingLiveAssistantText.get(sessionId) ?? [];
+    this.pendingLiveAssistantText.delete(sessionId);
+    if (kind === 'text') {
+      return pending;
+    }
+    return pending.map(({ role: _role, ...message }) => ({
+      ...message,
+      kind: 'thinking',
+    }));
+  }
+
   /**
    * Normalizes one Claude JSONL entry or live SDK stream event into the shared
    * message shape consumed by REST and WebSocket clients.
@@ -327,6 +353,24 @@ export class ClaudeSessionsProvider implements IProviderSessions {
       return [];
     }
 
+    const assistantParts = Array.isArray(raw.message?.content)
+      ? raw.message.content as AnyRecord[]
+      : [];
+    const hasToolUse = raw.type === 'tool_use'
+      || assistantParts.some((part) => part?.type === 'tool_use');
+    const pendingMessages = hasToolUse
+      ? this.takePendingLiveAssistantText(sessionId, 'thinking')
+      : raw.type === 'result'
+        ? this.takePendingLiveAssistantText(sessionId, 'text')
+        : [];
+
+    // Claude's live SDK emits every assistant message with stop_reason=null.
+    // Hold text for one event so a following tool_use can identify narration;
+    // the terminal SDK result flushes an actual final response as normal text.
+    if (raw.type === 'result') {
+      return pendingMessages;
+    }
+
     if (raw.type === 'content_block_delta' && raw.delta?.text) {
       return [createNormalizedMessage({ kind: 'stream_delta', content: raw.delta.text, sessionId, provider: PROVIDER })];
     }
@@ -334,7 +378,7 @@ export class ClaudeSessionsProvider implements IProviderSessions {
       return [createNormalizedMessage({ kind: 'stream_end', sessionId, provider: PROVIDER })];
     }
 
-    const messages: NormalizedMessage[] = [];
+    const messages: NormalizedMessage[] = [...pendingMessages];
     const ts = raw.timestamp || new Date().toISOString();
     const baseId = raw.uuid || generateMessageId('claude');
 
@@ -565,7 +609,10 @@ export class ClaudeSessionsProvider implements IProviderSessions {
     }
 
     if (raw.message?.role === 'assistant' && raw.message?.content) {
-      const assistantTextKind = raw.message.stop_reason === 'tool_use' ? 'thinking' : 'text';
+      const assistantTextKind = raw.message.stop_reason === 'tool_use' || hasToolUse
+        ? 'thinking'
+        : 'text';
+      const firstCurrentMessage = messages.length;
       if (Array.isArray(raw.message.content)) {
         let partIndex = 0;
         for (const part of raw.message.content) {
@@ -612,6 +659,20 @@ export class ClaudeSessionsProvider implements IProviderSessions {
           role: assistantTextKind === 'text' ? 'assistant' : undefined,
           content: raw.message.content,
         }));
+      }
+      const isLiveSdkTextWithoutStopReason = raw.type === 'assistant'
+        && raw.entrypoint === undefined
+        && raw.message.stop_reason == null
+        && !hasToolUse;
+      if (isLiveSdkTextWithoutStopReason && sessionId) {
+        const currentMessages = messages.splice(firstCurrentMessage);
+        const deferredText = currentMessages.filter((message) => message.kind === 'text');
+        const immediateMessages = currentMessages.filter((message) => message.kind !== 'text');
+        if (deferredText.length > 0) {
+          const alreadyPending = this.pendingLiveAssistantText.get(sessionId) ?? [];
+          this.pendingLiveAssistantText.set(sessionId, [...alreadyPending, ...deferredText]);
+        }
+        messages.push(...immediateMessages);
       }
       return messages;
     }
