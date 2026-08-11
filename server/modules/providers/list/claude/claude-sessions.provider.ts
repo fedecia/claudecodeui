@@ -565,6 +565,7 @@ export class ClaudeSessionsProvider implements IProviderSessions {
     }
 
     if (raw.message?.role === 'assistant' && raw.message?.content) {
+      const assistantTextKind = raw.message.stop_reason === 'tool_use' ? 'thinking' : 'text';
       if (Array.isArray(raw.message.content)) {
         let partIndex = 0;
         for (const part of raw.message.content) {
@@ -574,8 +575,8 @@ export class ClaudeSessionsProvider implements IProviderSessions {
               sessionId,
               timestamp: ts,
               provider: PROVIDER,
-              kind: 'text',
-              role: 'assistant',
+              kind: assistantTextKind,
+              role: assistantTextKind === 'text' ? 'assistant' : undefined,
               content: part.text,
             }));
           } else if (part.type === 'tool_use') {
@@ -607,8 +608,8 @@ export class ClaudeSessionsProvider implements IProviderSessions {
           sessionId,
           timestamp: ts,
           provider: PROVIDER,
-          kind: 'text',
-          role: 'assistant',
+          kind: assistantTextKind,
+          role: assistantTextKind === 'text' ? 'assistant' : undefined,
           content: raw.message.content,
         }));
       }

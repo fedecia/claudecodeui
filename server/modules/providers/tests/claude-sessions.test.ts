@@ -64,6 +64,44 @@ test('claude: the Skill tool result itself still reaches the UI', () => {
   assert.equal(messages[0].toolId, 'toolu_1');
 });
 
+test('claude: assistant narration before a tool is thinking, while the terminal response is text', () => {
+  const provider = new ClaudeSessionsProvider();
+
+  const narration = provider.normalizeMessage(
+    {
+      uuid: 'assistant-tool-narration',
+      timestamp: '2026-08-11T14:01:25.558Z',
+      message: {
+        role: 'assistant',
+        stop_reason: 'tool_use',
+        content: [{ type: 'text', text: 'Let me inspect the deployment.' }],
+      },
+    },
+    SESSION_ID,
+  );
+  const terminal = provider.normalizeMessage(
+    {
+      uuid: 'assistant-terminal',
+      timestamp: '2026-08-11T14:01:30.415Z',
+      message: {
+        role: 'assistant',
+        stop_reason: 'end_turn',
+        content: [{ type: 'text', text: 'The deployment is healthy.' }],
+      },
+    },
+    SESSION_ID,
+  );
+
+  assert.deepEqual(
+    narration.map(({ kind, content }) => ({ kind, content })),
+    [{ kind: 'thinking', content: 'Let me inspect the deployment.' }],
+  );
+  assert.deepEqual(
+    terminal.map(({ kind, content }) => ({ kind, content })),
+    [{ kind: 'text', content: 'The deployment is healthy.' }],
+  );
+});
+
 test('claude: current subagent directory tools are attached to the parent Agent call', { concurrency: false }, async () => {
   const previousDatabasePath = process.env.DATABASE_PATH;
   const tempDirectory = await mkdtemp(path.join(os.tmpdir(), 'claude-subagent-history-'));
