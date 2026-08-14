@@ -25,7 +25,10 @@ import {
   normalizeImageDescriptors
 } from '@/shared/image-attachments.js';
 import { CLAUDE_PREDEFINED_MODELS } from '@/modules/providers/list/claude/claude-models.provider.js';
-import { resolveClaudePermissionMode } from '@/modules/providers/list/claude/claude-permission-mode.js';
+import {
+  restorePermissionModeBeforePlanApproval,
+  resolveClaudePermissionMode,
+} from '@/modules/providers/list/claude/claude-permission-mode.js';
 import { resolveClaudeCodeExecutablePath } from '@/shared/claude-cli-path.js';
 import {
   createNotificationEvent,
@@ -540,6 +543,7 @@ async function queryClaudeSDK(command, options = {}, ws, context) {
     // auto-approves them and the model acts on a generated answer. Move these
     // tools to a PreToolUse hook (runs before the mode check) if we need them
     // to work in those modes.
+    let queryInstance;
     sdkOptions.canUseTool = async (toolName, input, context) => {
       const requiresInteraction = TOOLS_REQUIRING_INTERACTION.has(toolName);
 
@@ -600,6 +604,11 @@ async function queryClaudeSDK(command, options = {}, ws, context) {
       }
 
       if (decision.allow) {
+        await restorePermissionModeBeforePlanApproval({
+          toolName,
+          decision,
+          query: queryInstance,
+        });
         if (decision.rememberEntry && typeof decision.rememberEntry === 'string') {
           if (!sdkOptions.allowedTools.includes(decision.rememberEntry)) {
             sdkOptions.allowedTools.push(decision.rememberEntry);
@@ -614,7 +623,6 @@ async function queryClaudeSDK(command, options = {}, ws, context) {
       return { behavior: 'deny', message: decision.message ?? 'User denied tool use' };
     };
 
-    let queryInstance;
     try {
       queryInstance = query({
         prompt: await createPrompt(),

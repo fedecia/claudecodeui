@@ -300,6 +300,11 @@ export type ProviderPermissionDecision = {
   updatedInput?: unknown;
   message?: string;
   rememberEntry?: unknown;
+  /**
+   * Permission mode to install before an approved ExitPlanMode resumes Claude.
+   * Provider runtimes must ignore this for every other tool and decision.
+   */
+  permissionMode?: string;
 };
 
 export type ProviderRuntimePermissionGateway = {
